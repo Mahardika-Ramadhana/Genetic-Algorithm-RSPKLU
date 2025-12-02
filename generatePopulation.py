@@ -130,31 +130,55 @@ def generate_initial_chromosome(evrp_data):
     energy_capacity = evrp_data['energy_capacity']
     coords = evrp_data['coords']
     stations = evrp_data['stations']
+    demands = evrp_data.get('demands', {})
+    vehicle_capacity = evrp_data.get('capacity', float('inf'))
     consumption_rate = 1.0  # Energy consumed per unit distance
     
     random.shuffle(customers)
     chromosome = []
     
     # Multi-depot setup
-    customers_per_vehicle = len(customers) // vehicles
-    depot_assignment = []
-    
+    # Alih‑alih membagi rata jumlah customer per vehicle,
+    # kita membagi berdasarkan kapasitas demand agar
+    # total demand tiap vehicle tidak melebihi vehicle_capacity.
+
     # Assign depot ke setiap vehicle secara round-robin
+    depot_assignment = []
     for v in range(vehicles):
         depot_assignment.append(depot[v % len(depot)])
-    
+
+    # Track remaining capacity per vehicle dan list customer yang ditugaskan
+    vehicle_customers = [[] for _ in range(vehicles)]
+    vehicle_loads = [0 for _ in range(vehicles)]
+
+    for c in customers:
+        demand_c = demands.get(c, 0)
+
+        # Cari vehicle pertama yang masih muat (greedy)
+        assigned = False
+        vehicle_indices = list(range(vehicles))
+        random.shuffle(vehicle_indices)  # acak supaya lebih beragam
+
+        for v in vehicle_indices:
+            if vehicle_loads[v] + demand_c <= vehicle_capacity:
+                vehicle_customers[v].append(c)
+                vehicle_loads[v] += demand_c
+                assigned = True
+                break
+
+        if not assigned:
+            # Jika tidak ada vehicle yang muat, terpaksa taruh di vehicle
+            # dengan load paling kecil (bisa melanggar kapasitas jika instance
+            # memang infeasible). Ini menjaga agar semua customer tetap ter‑cover.
+            min_v = min(range(vehicles), key=lambda i: vehicle_loads[i])
+            vehicle_customers[min_v].append(c)
+            vehicle_loads[min_v] += demand_c
+
+    # Bangun route per vehicle dengan logika energy seperti sebelumnya
     for v in range(vehicles):
         depot_node = depot_assignment[v]
         route = [depot_node]
-        
-        # Assign customer ke vehicle ini
-        start_idx = v * customers_per_vehicle
-        if v == vehicles - 1:
-            end_idx = len(customers)
-        else:
-            end_idx = (v + 1) * customers_per_vehicle
-        
-        route_customers = customers[start_idx:end_idx]
+        route_customers = vehicle_customers[v]
         
         # Build route with energy consideration
         current_energy = energy_capacity
@@ -253,6 +277,7 @@ def generate_initial_chromosome(evrp_data):
 
 def generate_initial_population(evrp_data, population_size=10):
     """Bangkitkan populasi awal sejumlah population_size kromosom."""
+
     population = []
     for _ in range(population_size):
         chromosome = generate_initial_chromosome(evrp_data)

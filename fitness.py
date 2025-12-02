@@ -1,86 +1,95 @@
-def fitness_function(chromosome, distance_matrix,
-					 battery_capacity=100, consumption_rate=1.0, charging_rate=1.0,
-					 w1=0.6, w2=0.4):
+def fitness_function(chromosome, distance_matrix, evrp_data,
+					 battery_capacity=162, consumption_rate=1.0, charging_rate=1.0,
+					 w1=0.6, w2=0.4, fitnes_only=True):
 	"""Compute fitness for a chromosome.
 
 	Parameters
 	- chromosome: list of genes with '|' separators between routes
-	- distance_matrix: optional dict of pairwise distances
-	- node_coords: optional dict {index: (x,y)} if distance_matrix not provided
+	- distance_matrix: distance matrix (0-indexed internally)
+	- evrp_data: EVRP data with stations, depot, demands, and capacity info
+	- fitnes_only: if True, only return fitness, otherwise return fitness, distance, charging time
 
 	Returns: lower is better
 	"""
 	total_distance = 0.0
 	total_charging_time = 0.0
 	invalid_penalty = 1e6
-	for idx in range(len(chromosome)):
-		gene = chromosome[idx]
-		if isinstance(gene, str):
-			if gene.startswith('D'):
-				chromosome[idx] = int(gene[1:])  # depot
-			elif gene.startswith('C'):
-				chromosome[idx] = int(gene[1:])  # customer
-			elif gene.startswith('S'):
-				chromosome[idx] = int(gene[1:])  # station
-	print(chromosome)
-	# helper to get distance
-	def get_dist(a, b):
-		return distance_matrix[a][b]
-		
 	
-	# Support two chromosome formats:
-	# 1) flat list with '|' separators (e.g., ['D1','C1','D1','|','D2','C2','D2'])
-	# 2) list of routes where each route is a list of node indices (e.g., [[1,2,3],[4,5,6]])
+	# Extract capacity constraint data
+	demands = evrp_data.get('demands', {})
+	vehicle_capacity = evrp_data.get('capacity', float('inf'))
+	stations = evrp_data['stations']
+	depot = evrp_data['depot']
+	
+	# Helper to get distance
+	def get_dist(a, b):
+		# Adjust for 0-indexed distance_matrix (nodes are 1-indexed)
+		return distance_matrix[a-1][b-1]
+	
+	# Parse chromosome into routes
 	routes = []
-	if chromosome and isinstance(chromosome[0], (list, tuple)):
-		# already a list of routes (nodes may be ints)
-		routes = [list(route) for route in chromosome]
-		# Simple distance-only simulation (no charging logic for numeric ids)
-		for route in routes:
-			for i in range(len(route) - 1):
-				a, b = route[i], route[i+1]
-				dist = get_dist(a, b)
-				total_distance += dist
-	else:
-		# flat representation with '|' separators
-		current = []
-		for gene in chromosome:
-			if gene == '|':
-				if current:
-					routes.append(current)
-					current = []
-			else:
-				current.append(gene)
-		if current:
-			routes.append(current)
+	current = []
+	for gene in chromosome:
+		if gene == '|':
+			if current:
+				routes.append(current)
+				current = []
+		else:
+			current.append(gene)
+	if current:
+		routes.append(current)
+	
+	# Evaluate each route
+	for route in routes:
+		battery = battery_capacity
 		
-		for route in routes:
-			battery = battery_capacity
-			for i in range(len(route) - 1):
-				a, b = route[i], route[i+1]
-				dist = get_dist(a, b)
-				total_distance += dist
-				needed_energy = dist * consumption_rate
+		# 1) CAPACITY CHECK: sum demands of all customers in this route
+		route_demand = 0
+		for node in route:
+			# Only count customer demands (skip depot and stations)
+			if node not in stations and node not in depot:
+				route_demand += demands.get(node, 0)
+		
+		# If route demand exceeds vehicle capacity, add a penalty
+		if route_demand > vehicle_capacity:
+			print("Route demand exceeds vehicle capacity", route_demand, vehicle_capacity)
+			return invalid_penalty
+		
+		# 2) ENERGY & DISTANCE SIMULATION
+		for i in range(len(route) - 1):
+			a, b = route[i], route[i+1]
+			dist = get_dist(a, b)
+			total_distance += dist
+			needed_energy = dist * consumption_rate
 
-				# handle charging station (gene contains 'S')
-				if isinstance(a, str) and 'S' in a:
-					energy_needed_to_next = 0.0
-					for j in range(i, len(route) - 1):
-						u, v = route[j], route[j+1]
-						energy_needed_to_next += get_dist(u, v) * consumption_rate
-						if isinstance(v, str) and ('S' in v or 'D' in v):
-							break
-					required_energy = max(0.0, energy_needed_to_next - battery)
+			# BEFORE consuming energy, check if current node is a charging station
+			if a in stations:
+				# At charging station - calculate how much to charge
+				# Look ahead to find energy needed until next station/depot
+				energy_needed_ahead = 0.0
+				for j in range(i, len(route) - 1):
+					u, v = route[j], route[j+1]
+					energy_needed_ahead += get_dist(u, v) * consumption_rate
+					# Stop at next station or depot
+					if v in stations or v in depot:
+						break
+				
+				# Charge only what we need (greedy charging)
+				required_energy = max(0.0, energy_needed_ahead - battery)
+				if required_energy > 0:
 					charge_time = required_energy / charging_rate if charging_rate > 0 else 0.0
 					total_charging_time += charge_time
 					battery = min(battery + required_energy, battery_capacity)
-
-				if battery < needed_energy:
-					return invalid_penalty
-				battery -= needed_energy
+			
+			# Now consume energy for this segment
+			if battery + 1 < needed_energy - 1e-9:  # small tolerance for floating point
+				return invalid_penalty
+			battery -= needed_energy
 
 	D = total_distance / 100.0
 	C = total_charging_time / 100.0
-	fitness = w1 * D + w2 * C
-	return fitness
-
+	fitness = w1 * D + w2 * C 
+	if(fitnes_only == False):
+		return fitness, D, C
+	else:
+		return fitness
