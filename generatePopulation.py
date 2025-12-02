@@ -123,65 +123,63 @@ def find_nearest_station(coords, current_node, stations):
 
 def generate_initial_chromosome(evrp_data):
     """Bangkitkan satu kromosom awal dengan format: [1, 2, 3, 1, '|', 31, 4, 5, 31, ...]
-    dengan mempertimbangkan energy capacity dan menambahkan charging stations jika diperlukan."""
+    dengan mempertimbangkan energy capacity dan capacity constraint, serta menambahkan charging stations jika diperlukan.
+    Ensures ALL customers are assigned to routes."""
     depot = evrp_data['depot']
-    customers = evrp_data['customers'][:]
+    all_customers = evrp_data['customers'][:]
     vehicles = evrp_data['vehicles']
     energy_capacity = evrp_data['energy_capacity']
+    capacity = evrp_data['capacity']
+    demands = evrp_data['demands']
     coords = evrp_data['coords']
     stations = evrp_data['stations']
     consumption_rate = 1.0  # Energy consumed per unit distance
     
-    random.shuffle(customers)
+    random.shuffle(all_customers)
     chromosome = []
     
-    # Multi-depot setup
-    customers_per_vehicle = len(customers) // vehicles
-    depot_assignment = []
+    # Track unassigned customers
+    unassigned_customers = all_customers[:]
     
-    # Assign depot ke setiap vehicle secara round-robin
+    # Multi-depot setup
+    depot_assignment = []
     for v in range(vehicles):
         depot_assignment.append(depot[v % len(depot)])
     
+    vehicle_routes = []  # Store all routes
+    
+    # Build routes for each vehicle
     for v in range(vehicles):
+        if not unassigned_customers:
+            break
+            
         depot_node = depot_assignment[v]
         route = [depot_node]
         
-        # Assign customer ke vehicle ini
-        start_idx = v * customers_per_vehicle
-        if v == vehicles - 1:
-            end_idx = len(customers)
-        else:
-            end_idx = (v + 1) * customers_per_vehicle
-        
-        route_customers = customers[start_idx:end_idx]
-        
-        # Build route with energy consideration
+        # Build route with energy and capacity consideration
         current_energy = energy_capacity
+        current_capacity = 0  # Track current load
         current_node = depot_node
         
-        for idx, c in enumerate(route_customers):
+        customers_to_remove = []  # Track customers added to this route
+        
+        for c in unassigned_customers[:]:
+            customer_demand = demands.get(c, 0)
+            
+            # Check if adding this customer exceeds capacity
+            if current_capacity + customer_demand > capacity:
+                # Route is full, move to next vehicle
+                continue
             # Calculate distances
             dist_to_customer = calculate_distance(coords, current_node, c)
             energy_to_customer = dist_to_customer * consumption_rate
             
-            # Look ahead: what's the minimum energy we'll need AFTER visiting this customer?
-            # We need energy to either reach depot or next customer then depot
-            if idx < len(route_customers) - 1:
-                # Not last customer - need energy to next customer
-                next_customer = route_customers[idx + 1]
-                dist_customer_to_next = calculate_distance(coords, c, next_customer)
-                dist_next_to_depot = calculate_distance(coords, next_customer, depot_node)
-                min_energy_reserve = min(
-                    calculate_distance(coords, c, depot_node) * consumption_rate,  # direct to depot
-                    (dist_customer_to_next + dist_next_to_depot) * consumption_rate  # via next customer
-                )
-            else:
-                # Last customer - just need to reach depot
-                min_energy_reserve = calculate_distance(coords, c, depot_node) * consumption_rate
+            # Check energy needed to return to depot after visiting customer
+            dist_customer_to_depot = calculate_distance(coords, c, depot_node)
+            energy_to_depot_from_customer = dist_customer_to_depot * consumption_rate
             
-            # Total energy needed: go to customer + minimum reserve
-            total_energy_needed = energy_to_customer + min_energy_reserve
+            # Total energy needed: go to customer + return to depot
+            total_energy_needed = energy_to_customer + energy_to_depot_from_customer
             
             # Check if we need charging station
             if current_energy < total_energy_needed and stations:
@@ -204,28 +202,13 @@ def generate_initial_chromosome(evrp_data):
             # Add customer to route
             route.append(c)
             current_energy -= energy_to_customer
+            current_capacity += customer_demand  # Update load
             current_node = c
-            
-            # Check if we need to recharge before going further
-            # (might need station even AFTER adding customer)
-            if idx < len(route_customers) - 1:
-                next_customer = route_customers[idx + 1]
-                dist_to_next = calculate_distance(coords, current_node, next_customer)
-                energy_to_next = dist_to_next * consumption_rate
-                dist_next_to_depot = calculate_distance(coords, next_customer, depot_node)
-                energy_next_to_depot = dist_next_to_depot * consumption_rate
-                total_energy_for_next = energy_to_next + energy_next_to_depot
-                
-                if current_energy < total_energy_for_next and stations:
-                    nearest_station = find_nearest_station(coords, current_node, stations)
-                    if nearest_station:
-                        dist_to_station = calculate_distance(coords, current_node, nearest_station)
-                        energy_to_station = dist_to_station * consumption_rate
-                        
-                        if current_energy >= energy_to_station:
-                            route.append(nearest_station)
-                            current_energy = energy_capacity
-                            current_node = nearest_station
+            customers_to_remove.append(c)  # Mark for removal from unassigned
+        
+        # Remove assigned customers from unassigned list
+        for c in customers_to_remove:
+            unassigned_customers.remove(c)
         
         # Check if we can return to depot, if not add station
         dist_to_depot = calculate_distance(coords, current_node, depot_node)
@@ -239,13 +222,48 @@ def generate_initial_chromosome(evrp_data):
         
         # Return to depot
         route.append(depot_node)
+        vehicle_routes.append(route)
+    
+    # If there are still unassigned customers, create additional routes
+    while unassigned_customers:
+        depot_node = depot[0]  # Use first depot for extra routes
+        route = [depot_node]
+        current_energy = energy_capacity
+        current_capacity = 0
+        current_node = depot_node
         
-        # Convert route to chromosome format (integers only)
+        customers_to_remove = []
+        
+        for c in unassigned_customers[:]:
+            customer_demand = demands.get(c, 0)
+            
+            if current_capacity + customer_demand > capacity:
+                continue
+            
+            dist_to_customer = calculate_distance(coords, current_node, c)
+            energy_to_customer = dist_to_customer * consumption_rate
+            
+            # Simple energy check
+            dist_to_depot_from_c = calculate_distance(coords, c, depot_node)
+            if current_energy >= energy_to_customer + dist_to_depot_from_c * consumption_rate:
+                route.append(c)
+                current_energy -= energy_to_customer
+                current_capacity += customer_demand
+                current_node = c
+                customers_to_remove.append(c)
+        
+        for c in customers_to_remove:
+            unassigned_customers.remove(c)
+        
+        route.append(depot_node)
+        vehicle_routes.append(route)
+    
+    # Convert routes to chromosome format
+    for i, route in enumerate(vehicle_routes):
         for node in route:
             chromosome.append(node)
-        
-        # Add separator except for last vehicle
-        if v < vehicles - 1:
+        # Add separator except for last route
+        if i < len(vehicle_routes) - 1:
             chromosome.append('|')
     
     return chromosome
